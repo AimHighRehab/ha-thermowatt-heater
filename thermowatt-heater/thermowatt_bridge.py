@@ -1,4 +1,5 @@
-import sys, json, time, uuid, os, requests, urllib3
+import sys, json, time, uuid, os, requests, urllib3, datetime
+from zoneinfo import ZoneInfo
 import paho.mqtt.client as mqtt
 from paho.mqtt.enums import CallbackAPIVersion
 
@@ -12,6 +13,10 @@ MQTT_HOST = os.getenv("MQTT_HOST", "core-mosquitto")
 MQTT_PORT = int(os.getenv("MQTT_PORT", 1883))
 MQTT_USER = os.getenv("MQTT_USER")
 MQTT_PASS = os.getenv("MQTT_PASSWORD")
+SUPERVISOR_TOKEN = os.getenv("SUPERVISOR_TOKEN")
+HA_API = "http://supervisor/core/api"
+GRID_POWER_ENTITY = os.getenv("GRID_POWER_ENTITY", "sensor.grid_power")  # W, +import / -export
+GRID_RATE = float(os.getenv("GRID_RATE", "0") or 0)  # $/kWh
 
 class MyThermowattBridge:
     API_KEY = "YVjArWssxKH631jv1dnnWOTr6gijsSAGz7rQJ4hJoUNRffxYvbQaMbePBEZalena"
@@ -312,6 +317,24 @@ class MyThermowattBridge:
             "energy_yesterday": {"name": f"Boiler {name} Energy Yesterday", "unit_of_measurement": "kWh",
                                  "device_class": "energy", "value_template": "{{ value_json.yesterday_kwh }}"},
         }
+        if SUPERVISOR_TOKEN:
+            sensors.update({
+                "grid_energy": {"name": f"Boiler {name} Grid Energy", "unit_of_measurement": "kWh",
+                                "device_class": "energy", "state_class": "total_increasing",
+                                "value_template": "{{ value_json.grid_total_kwh }}", "icon": "mdi:transmission-tower-import"},
+                "grid_energy_today": {"name": f"Boiler {name} Grid Energy Today", "unit_of_measurement": "kWh",
+                                      "device_class": "energy", "state_class": "total_increasing",
+                                      "value_template": "{{ value_json.grid_today_kwh }}"},
+            })
+            if GRID_RATE > 0:
+                sensors.update({
+                    "grid_cost": {"name": f"Boiler {name} Grid Cost", "unit_of_measurement": "AUD",
+                                  "device_class": "monetary", "state_class": "total",
+                                  "value_template": "{{ value_json.grid_total_cost }}"},
+                    "grid_cost_today": {"name": f"Boiler {name} Grid Cost Today", "unit_of_measurement": "AUD",
+                                        "device_class": "monetary", "state_class": "total",
+                                        "value_template": "{{ value_json.grid_today_cost }}"},
+                })
         for key, cfg in sensors.items():
             cfg.update({"unique_id": f"thermowatt_{serial}_{key}", "state_topic": base, "device": dev})
             self.mqtt_client.publish(f"homeassistant/sensor/{serial}/{key}/config", json.dumps(cfg), retain=True)
@@ -335,6 +358,70 @@ class MyThermowattBridge:
             print(f"[STATS] {mode} failed: {r.status_code} {(r.text or '')[:200]}")
             return None
         return body.get("result")
+
+    def _ha_get(self, path, **params):
+        r = requests.get(f"{HA_API}{path}", params=params, timeout=30,
+                         headers={"Authorization": f"Bearer {SUPERVISOR_TOKEN}"})
+        r.raise_for_status()
+        return r.json()
+
+    def _tz(self):
+        if not getattr(self, "_ha_tz", None):
+            self._ha_tz = ZoneInfo(self._ha_get("/config").get("time_zone", "UTC"))
+        return self._ha_tz
+
+    def grid_import_kwh(self, start, end):
+        """kWh imported from the grid between start and end (aware datetimes), from HA history."""
+        hist = self._ha_get(f"/history/period/{start.isoformat()}", end_time=end.isoformat(),
+                            filter_entity_id=GRID_POWER_ENTITY, minimal_response="", no_attributes="",
+                            significant_changes_only="0")
+        pts = []
+        for st in (hist[0] if hist else []):
+            if not st.get("last_changed"):
+                continue
+            t = max(datetime.datetime.fromisoformat(st["last_changed"]), start)
+            try:
+                w = max(float(st["state"]), 0.0)
+            except (TypeError, ValueError):
+                w = 0.0  # unavailable/unknown
+            pts.append((t, w))
+        if not pts:
+            raise ValueError("no grid history")
+        wh = 0.0
+        for (t0, w), (t1, _) in zip(pts, pts[1:] + [(end, 0)]):
+            if t1 > t0:
+                wh += w * (t1 - t0).total_seconds() / 3600
+        return wh / 1000
+
+    def update_grid(self, dev, results, power):
+        """Hot water energy that came from the grid, hour by hour: min(tank kWh, house grid import kWh)."""
+        if not SUPERVISOR_TOKEN:
+            return
+        tz = self._tz()
+        now = datetime.datetime.now(tz)
+        basis = dev.setdefault("grid_basis", {})  # key -> [minutes, share_kwh, complete]
+        for res in results.values():
+            ref = res.get("reference")
+            for hour, entry in (res.get("data") or {}).items():
+                key = f"{ref} {hour}"
+                mins = self._minutes(entry)
+                old = basis.get(key)
+                if mins == 0 and not old:
+                    continue
+                if old and old[0] == mins and old[2]:
+                    continue
+                start = datetime.datetime.strptime(key, "%Y-%m-%d %H:%M").replace(tzinfo=tz)
+                end = start + datetime.timedelta(hours=1)
+                try:
+                    grid = self.grid_import_kwh(start, min(end, now))
+                except Exception as e:
+                    print(f"[GRID] {key}: history unavailable ({e})")
+                    continue
+                share = round(min(mins / 60 * power / 1000, grid), 4)
+                dev["grid_total_kwh"] = dev.get("grid_total_kwh", 0.0) + share - (old[1] if old else 0.0)
+                basis[key] = [mins, share, now >= end + datetime.timedelta(minutes=10)]
+        for k in sorted(basis)[:-72]:
+            del basis[k]
 
     def update_energy(self, serial):
         dev = self.config['devices'][serial]
@@ -368,6 +455,7 @@ class MyThermowattBridge:
         # keep ~3 days of hourly keys
         for k in sorted(seen)[:-72]:
             del seen[k]
+        self.update_grid(dev, results, power)
         today = results.get("lastday")
         today_hourly = {h: self._minutes(e) for h, e in ((today or {}).get("data") or {}).items()}
         today_minutes = sum(today_hourly.values())
@@ -383,10 +471,20 @@ class MyThermowattBridge:
             "reference": (today or {}).get("reference"),
             "power": power,
         }
+        if SUPERVISOR_TOKEN:
+            ref = payload["reference"]
+            grid_today = sum(v[1] for k, v in dev.get("grid_basis", {}).items() if k.startswith(f"{ref} "))
+            payload.update({
+                "grid_total_kwh": round(dev.get("grid_total_kwh", 0.0), 3),
+                "grid_today_kwh": round(grid_today, 3),
+                "grid_total_cost": round(dev.get("grid_total_kwh", 0.0) * GRID_RATE, 2),
+                "grid_today_cost": round(grid_today * GRID_RATE, 2),
+            })
         self.config['devices'][serial] = dev
         self._save_config()
         self.mqtt_client.publish(f"P/{serial}/ENERGY", json.dumps(payload), retain=True)
-        print(f"[STATS] {payload['reference']}: today {today_minutes} min = {payload['today_kwh']} kWh (+{added} min)")
+        print(f"[STATS] {payload['reference']}: today {today_minutes} min = {payload['today_kwh']} kWh (+{added} min), "
+              f"from grid today {payload.get('grid_today_kwh', '-')} kWh")
 
     def log_status_summary(self):
         """Log polling statistics every 5 minutes"""

@@ -1,6 +1,6 @@
 name: "Thermowatt Smart Boiler"
 description: "Cloud-to-Local bridge for Thermowatt / Ariston water heaters."
-version: "1.5.0"
+version: "1.6.0"
 slug: "thermowatt_boiler"
 arch:
   - aarch64
@@ -13,12 +13,17 @@ options:
   poll_interval: 300
   heating_poll_interval: 180
   daily_budget: 250
+  grid_power_entity: sensor.grid_power
+  grid_rate: 0
 schema:
   email: str
   password: password
   poll_interval: int(60,3600)
   heating_poll_interval: int(0,3600)?
   daily_budget: int(50,2000)?
+  grid_power_entity: str?
+  grid_rate: float?
+homeassistant_api: true
 mqtt: true
 services:
   - mqtt:need

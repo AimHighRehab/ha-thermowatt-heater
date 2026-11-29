@@ -10,6 +10,10 @@ export HEATING_POLL_INTERVAL
 HEATING_POLL_INTERVAL=$(bashio::config 'heating_poll_interval' 180)
 export DAILY_BUDGET
 DAILY_BUDGET=$(bashio::config 'daily_budget' 250)
+export GRID_POWER_ENTITY
+GRID_POWER_ENTITY=$(bashio::config 'grid_power_entity' 'sensor.grid_power')
+export GRID_RATE
+GRID_RATE=$(bashio::config 'grid_rate' 0)
 
 export MQTT_HOST
 export MQTT_PORT

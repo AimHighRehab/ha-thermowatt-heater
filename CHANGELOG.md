@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-11-29
+
+### Added
+
+- Grid share of hot water energy, hour by hour: min(tank kWh, house grid import kWh) using Home Assistant history of `grid_power_entity` (W, positive = import). New sensors: `Grid Energy`, `Grid Energy Today`, and (when `grid_rate` $/kWh is set) `Grid Cost`, `Grid Cost Today`. Needs `homeassistant_api`.
+
+---
+
 ## [1.5.0] - 2026-11-29
 
 ### Added
