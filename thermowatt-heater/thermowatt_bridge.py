@@ -334,15 +334,14 @@ class MyThermowattBridge:
                 time.sleep(1)
         print(f"[PROBE] Done. 200 responses: {hits or 'none'}")
 
-    STATS_MODES = ["day", "daily", "d", "D", "giorno", "giornaliero", "hour", "hourly", "week", "weekly",
-                   "month", "monthly", "mese", "year", "yearly", "anno", "0", "1", "2", "3", "4"]
+    STATS_MODES = ["lastday", "prevday", "lastmonth", "lastyear"]
 
     def probe_stats(self, serial):
         """One-off, read-only search for the /stats 'mode' value. Tries it as query param and header."""
         today = time.strftime("%Y-%m-%d")
         print(f"[PROBE2] /stats mode search for {serial}")
         for mode in self.STATS_MODES:
-            for where in ("query", "header"):
+            for where in ("query",):
                 try:
                     if where == "query":
                         r = self.request("GET", "/stats", serial=serial, params={"mode": mode})
@@ -354,14 +353,11 @@ class MyThermowattBridge:
                 body = (r.text or "").replace("\n", " ")
                 if "limit" in body.lower() and "exceed" in body.lower():
                     print("[PROBE2] Daily limit reached - stopping"); return
-                if "Wrong mode" in body:
-                    continue
-                print(f"[PROBE2] {mode}/{where} -> {r.status_code} {body[:1500]}")
-                if r.status_code == 200 and where == "query":
-                    for extra in ({"date": today}, {"data": today}, {"day": today}):
-                        r2 = self.request("GET", "/stats", serial=serial, params={"mode": mode, **extra})
-                        print(f"[PROBE2] {mode} {extra} -> {r2.status_code} {(r2.text or '')[:1500]}")
-                        time.sleep(1)
+                print(f"[PROBE2] {mode}/{where} -> {r.status_code} {body[:3000]}")
+                for path in ("/stats-power", "/stats-rate"):
+                    if mode == "lastday":
+                        r2 = self.request("GET", path, serial=serial)
+                        print(f"[PROBE2] {path} -> {r2.status_code} {(r2.text or '')[:500]}")
                 time.sleep(1)
         print("[PROBE2] Done.")
 
