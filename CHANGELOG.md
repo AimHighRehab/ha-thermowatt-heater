@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-11-29
+
+### Added
+
+- Energy sensors from the tank's own heating log (the data behind the app's Consumption Monitor, `GET /stats` with a `mode: lastday|prevday` header), fetched hourly: `Energy` (lifetime, for the Energy dashboard), `Energy Today` (with hourly minutes as attributes), `Heating Minutes Today` and `Energy Yesterday`. kWh = heating minutes x the power set in the app.
+
+### Removed
+
+- The temporary `probe_endpoints` option.
+
+---
+
 ## [1.4.1] - 2026-11-29
 
 ### Added
