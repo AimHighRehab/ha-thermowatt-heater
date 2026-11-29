@@ -1,6 +1,6 @@
 name: "Thermowatt Smart Boiler"
 description: "Cloud-to-Local bridge for Thermowatt / Ariston water heaters."
-version: "1.4.3"
+version: "1.4.4"
 slug: "thermowatt_boiler"
 arch:
   - aarch64

@@ -334,19 +334,22 @@ class MyThermowattBridge:
                 time.sleep(1)
         print(f"[PROBE] Done. 200 responses: {hits or 'none'}")
 
-    STATS_MODES = ["lastday", "prevday", "lastmonth", "lastyear"]
+    STATS_MODES = ["lastday", "prevday", "daylast", "dayprev"]
 
     def probe_stats(self, serial):
         """One-off, read-only search for the /stats 'mode' value. Tries it as query param and header."""
         today = time.strftime("%Y-%m-%d")
         print(f"[PROBE2] /stats mode search for {serial}")
         for mode in self.STATS_MODES:
-            for where in ("query",):
+            for where in ("header", "post-json", "post-form"):
                 try:
-                    if where == "query":
-                        r = self.request("GET", "/stats", serial=serial, params={"mode": mode})
-                    else:
+                    if where == "header":
+                        self.session.headers["mode"] = mode
                         r = self.request("GET", "/stats", serial=serial, headers={"mode": mode})
+                    elif where == "post-json":
+                        r = self.request("POST", "/stats", serial=serial, json={"mode": mode})
+                    else:
+                        r = self.request("POST", "/stats", serial=serial, data={"mode": mode})
                 except Exception as e:
                     print(f"[PROBE2] {mode}/{where} -> error {e}")
                     continue
@@ -354,10 +357,6 @@ class MyThermowattBridge:
                 if "limit" in body.lower() and "exceed" in body.lower():
                     print("[PROBE2] Daily limit reached - stopping"); return
                 print(f"[PROBE2] {mode}/{where} -> {r.status_code} {body[:3000]}")
-                for path in ("/stats-power", "/stats-rate"):
-                    if mode == "lastday":
-                        r2 = self.request("GET", path, serial=serial)
-                        print(f"[PROBE2] {path} -> {r2.status_code} {(r2.text or '')[:500]}")
                 time.sleep(1)
         print("[PROBE2] Done.")
 
