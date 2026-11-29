@@ -293,6 +293,47 @@ class MyThermowattBridge:
             print(f"Poll error for {serial}: {e}")
             return (False, None)
 
+    PROBE_ENDPOINTS = [
+        "/consumption", "/consumptions", "/consumi", "/consumo", "/energy", "/energy-consumption",
+        "/statistics", "/statistiche", "/stats", "/history", "/storico", "/report", "/reports",
+        "/chart", "/charts", "/grafico", "/daily-consumption", "/consumption/daily", "/consumption/day",
+        "/consumi/giornalieri", "/consumption-monitor", "/monitor", "/power", "/kwh", "/costs", "/cost",
+        "/settings", "/device-info", "/info", "/program", "/programma",
+    ]
+    PROBE_PARAMS = [{}, {"date": None}, {"period": "day", "date": None}, {"type": "day", "data": None}]
+
+    def probe(self, serial):
+        """One-off, read-only (GET) search for the consumption endpoint. Logs status + start of body."""
+        today = time.strftime("%Y-%m-%d")
+        print(f"[PROBE] Starting endpoint probe for {serial} ({len(self.PROBE_ENDPOINTS)} paths)")
+        try:
+            ui = self.request("GET", "/user-info").json().get("result", {})
+            for d in ui.get("termostati", []):
+                print(f"[PROBE] user-info device keys: {sorted(d.keys())}")
+            print(f"[PROBE] user-info keys: {sorted(ui.keys())}")
+        except Exception as e:
+            print(f"[PROBE] user-info failed: {e}")
+        hits = []
+        for ep in self.PROBE_ENDPOINTS:
+            for params in self.PROBE_PARAMS:
+                q = {k: (v if v is not None else today) for k, v in params.items()}
+                try:
+                    r = self.request("GET", ep, serial=serial, params=q or None)
+                except Exception as e:
+                    print(f"[PROBE] {ep} {q} -> error {e}")
+                    break
+                body = (r.text or "").replace("\n", " ")[:300]
+                print(f"[PROBE] {ep} {q} -> {r.status_code} {body}")
+                if "limit" in body.lower() and "exceed" in body.lower():
+                    print("[PROBE] Daily limit reached - stopping probe")
+                    return
+                if r.status_code == 404:
+                    break  # path doesn't exist; skip param variants
+                if r.status_code == 200:
+                    hits.append(f"{ep} {q}")
+                time.sleep(1)
+        print(f"[PROBE] Done. 200 responses: {hits or 'none'}")
+
     def log_status_summary(self):
         """Log polling statistics every 5 minutes"""
         elapsed = time.time() - self.last_status_log_time
@@ -359,6 +400,10 @@ class MyThermowattBridge:
             sys.exit(1)
 
         print("OK: Step 6 - Booted successfully.")
+
+        if os.getenv("PROBE_ENDPOINTS", "false").lower() == "true":
+            for serial in list(self.config.get('devices', {}).keys()):
+                self.probe(serial)
         
         # Setup local MQTT message handler for commands
         self.mqtt_client.on_message = self.on_mqtt_message

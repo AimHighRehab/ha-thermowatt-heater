@@ -10,6 +10,8 @@ export HEATING_POLL_INTERVAL
 HEATING_POLL_INTERVAL=$(bashio::config 'heating_poll_interval' 180)
 export DAILY_BUDGET
 DAILY_BUDGET=$(bashio::config 'daily_budget' 250)
+export PROBE_ENDPOINTS
+PROBE_ENDPOINTS=$(bashio::config 'probe_endpoints' false)
 
 export MQTT_HOST
 export MQTT_PORT
