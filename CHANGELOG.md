@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-11-29
+
+### Added
+
+- `heating_poll_interval` option (default 180s): polls faster while the element is heating, so heating start/stop times and energy estimates are more accurate. Set to 0 to disable.
+- `daily_budget` option (default 250): caps bridge requests per day; fast polling pauses once reached, so the shared Thermann/Thermowatt daily limit isn't hit.
+
+---
+
 ## [1.3.0] - 2026-01-27
 
 ### Removed

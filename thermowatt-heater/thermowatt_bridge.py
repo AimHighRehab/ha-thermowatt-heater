@@ -18,7 +18,12 @@ class MyThermowattBridge:
     BASE_URL = "https://myapp-connectivity.com/api/v1"
     # Thermann/Thermowatt enforce a DAILY request cap per account (shared with the phone app).
     # Polling every 20s (~4,300 requests/day) exhausts it and locks out the app, so default to 5 min.
-    POLL_INTERVAL = max(60, int(os.getenv("POLL_INTERVAL", "300")))  # seconds
+    POLL_INTERVAL = max(60, int(os.getenv("POLL_INTERVAL", "300")))  # seconds (idle)
+    # While the element is heating, poll faster so heating start/stop times (and so energy) are tracked
+    # more accurately. 0 disables. Guarded by DAILY_BUDGET so the shared daily cap is never approached.
+    HEATING_POLL_INTERVAL = int(os.getenv("HEATING_POLL_INTERVAL", "180"))
+    HEATING_POLL_INTERVAL = 0 if HEATING_POLL_INTERVAL <= 0 else max(60, HEATING_POLL_INTERVAL)
+    DAILY_BUDGET = max(50, int(os.getenv("DAILY_BUDGET", "250")))  # max bridge requests per day (container clock)
     LIMIT_BACKOFF = 3600  # seconds to pause after a "daily request limit" response
     STATUS_LOG_INTERVAL = 300  # 5 minutes
 
@@ -36,6 +41,10 @@ class MyThermowattBridge:
         self.last_status_log_time = time.time()
         self.rate_limit_backoff = 0  # consecutive 429s; interval doubles each time (max 1h)
         self.current_poll_interval = self.POLL_INTERVAL
+        self.any_heating = False
+        self.req_day = time.strftime("%Y-%m-%d")
+        self.req_count = 0
+        self.budget_warned = False
 
     def _load_config(self):
         if os.path.exists(CONFIG_FILE):
@@ -98,8 +107,16 @@ class MyThermowattBridge:
             return True
         return False
 
+    def _count_request(self):
+        today = time.strftime("%Y-%m-%d")
+        if today != self.req_day:
+            print(f"[BUDGET] {self.req_day}: {self.req_count} requests")
+            self.req_day, self.req_count, self.budget_warned = today, 0, False
+        self.req_count += 1
+
     def request(self, method, endpoint, serial=None, **kwargs):
         """Make request using the SAME session instance - preserves cookies"""
+        self._count_request()
         self._reset_headers()
         
         url = f"{self.BASE_URL}{endpoint}"
@@ -265,6 +282,9 @@ class MyThermowattBridge:
                 # Heating is active if bit 0 is set (matches manufacturer's app logic)
                 status_data['result']['heating'] = (water_heater_sts & 1) != 0
 
+                if status_data['result']['heating']:
+                    self.any_heating = True
+
                 # Publish to MQTT with computed field
                 self.mqtt_client.publish(f"P/{serial}/STATUS", json.dumps(status_data), retain=True)
                 return (True, status_code)
@@ -344,13 +364,15 @@ class MyThermowattBridge:
         self.mqtt_client.on_message = self.on_mqtt_message
         self.mqtt_client.loop_start()
         
-        print(f"OK: Step 7 - Starting polling loop (interval: {self.POLL_INTERVAL}s).")
+        fast = f"{self.HEATING_POLL_INTERVAL}s while heating" if self.HEATING_POLL_INTERVAL else "off"
+        print(f"OK: Step 7 - Starting polling loop (idle: {self.POLL_INTERVAL}s, fast: {fast}, daily budget: {self.DAILY_BUDGET}).")
         
         # Main polling loop
         while True:
             try:
                 rate_limited = False
-                
+                self.any_heating = False
+
                 # Poll all devices
                 for serial in self.config.get('devices', {}).keys():
                     self.poll_count += 1
@@ -385,9 +407,18 @@ class MyThermowattBridge:
                 
                 # Log status summary every 5 minutes
                 self.log_status_summary()
-                
-                # Sleep for current interval (may be increased due to rate limiting)
-                time.sleep(self.current_poll_interval)
+
+                # Poll faster while heating, unless backing off or the daily budget is used up
+                sleep_for = self.current_poll_interval
+                if (self.any_heating and self.HEATING_POLL_INTERVAL
+                        and self.current_poll_interval == self.POLL_INTERVAL):
+                    if self.req_count < self.DAILY_BUDGET:
+                        sleep_for = min(self.HEATING_POLL_INTERVAL, self.POLL_INTERVAL)
+                    elif not self.budget_warned:
+                        print(f"[BUDGET] {self.req_count} requests today - fast polling paused until midnight")
+                        self.budget_warned = True
+
+                time.sleep(sleep_for)
                 
             except KeyboardInterrupt:
                 print("Stopping...")
